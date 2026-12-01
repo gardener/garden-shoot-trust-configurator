@@ -7,12 +7,14 @@ package reconciler
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 
 	gardencorev1beta1 "github.com/gardener/gardener/pkg/apis/core/v1beta1"
 	v1beta1constants "github.com/gardener/gardener/pkg/apis/core/v1beta1/constants"
 	"github.com/gardener/gardener/pkg/controllerutils"
+	gardenerutils "github.com/gardener/gardener/pkg/utils/gardener"
 	authenticationv1alpha1 "github.com/gardener/oidc-webhook-authenticator/apis/authentication/v1alpha1"
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -82,6 +84,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	if issuerURL == "" {
 		return ctrl.Result{}, fmt.Errorf("shoot does not have 'service-account-issuer' in its status.advertisedAddresses")
+	}
+
+	// Ensure the advertised issuer URL is structurally bound to this shoot before trusting it.
+	if err := r.validateIssuerBoundToShoot(ctx, shoot, issuerURL); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	// Validate that the issuer is not already registered by another OIDC resource.
@@ -159,6 +166,28 @@ func (r *Reconciler) deleteOIDCResource(ctx context.Context, log logr.Logger, sh
 		return fmt.Errorf("failed to delete OIDC: %w", err)
 	}
 	log.Info("Successfully deleted OIDC resource", "oidc", oidcObjectKey)
+	return nil
+}
+
+func (r *Reconciler) validateIssuerBoundToShoot(ctx context.Context, shoot *gardencorev1beta1.Shoot, issuerURL string) error {
+	u, err := url.Parse(issuerURL)
+	if err != nil {
+		return fmt.Errorf("service-account-issuer URL %q is not a valid URL: %w", issuerURL, err)
+	}
+
+	project, err := gardenerutils.ProjectForNamespaceFromReader(ctx, r.Client, shoot.Namespace)
+	if err != nil {
+		return fmt.Errorf("failed to get project for namespace %q: %w", shoot.Namespace, err)
+	}
+
+	segments := strings.Split(strings.Trim(u.Path, "/"), "/")
+	uid := string(shoot.UID)
+	if len(segments) != 5 ||
+		segments[0] != "projects" || segments[1] != project.Name ||
+		segments[2] != "shoots" || segments[3] != uid ||
+		segments[4] != "issuer" {
+		return fmt.Errorf("issuer URL %q is not bound to shoot %s; expected path /projects/%s/shoots/%s/issuer", issuerURL, shoot.Name, project.Name, uid)
+	}
 	return nil
 }
 
