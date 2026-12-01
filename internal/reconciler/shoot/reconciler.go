@@ -186,7 +186,7 @@ func (r *Reconciler) validateIssuerBoundToShoot(ctx context.Context, shoot *gard
 		segments[0] != "projects" || segments[1] != project.Name ||
 		segments[2] != "shoots" || segments[3] != uid ||
 		segments[4] != "issuer" {
-		return fmt.Errorf("issuer URL %q is not bound to shoot %s/%s (uid %q); expected path /projects/<project>/shoots/%s/issuer", issuerURL, project.Name, shoot.Name, uid, uid)
+		return fmt.Errorf("issuer URL %q is not bound to shoot %s; expected path /projects/%s/shoots/%s/issuer", issuerURL, shoot.Name, project.Name, uid)
 	}
 	return nil
 }
