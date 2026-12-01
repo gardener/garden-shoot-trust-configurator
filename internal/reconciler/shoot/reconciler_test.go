@@ -9,9 +9,12 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/gardener/gardener/pkg/api/indexer"
+	"github.com/gardener/gardener/pkg/apis/core"
 	gardencorev1beta1 "github.com/gardener/gardener/pkg/apis/core/v1beta1"
 	v1beta1constants "github.com/gardener/gardener/pkg/apis/core/v1beta1/constants"
 	"github.com/gardener/gardener/pkg/client/kubernetes"
+	gardenerutils "github.com/gardener/gardener/pkg/utils/gardener"
 	authenticationv1alpha1 "github.com/gardener/oidc-webhook-authenticator/apis/authentication/v1alpha1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -32,9 +35,10 @@ import (
 
 var _ = Describe("#ShootReconciler", func() {
 	const (
-		shootName      = "my-shoot"
-		shootNamespace = "garden-abc"
-		finalizer      = "authentication.gardener.cloud/shoot-trust-configurator"
+		shootName        = "my-shoot"
+		projectName      = "abc"
+		projectNamespace = gardenerutils.ProjectNamespacePrefix + projectName
+		finalizer        = "authentication.gardener.cloud/shoot-trust-configurator"
 	)
 
 	var (
@@ -43,9 +47,11 @@ var _ = Describe("#ShootReconciler", func() {
 		reconciler *shootcontroller.Reconciler
 		fakeClient client.Client
 
+		project *gardencorev1beta1.Project
+
 		shoot          *gardencorev1beta1.Shoot
 		shootUID       = types.UID("39f6d713-99c6-424a-827b-6bc532329b77")
-		issuerURL      = fmt.Sprintf("https://discovery.example.com/projects/garden-abc/shoots/%s/issuer", shootUID)
+		issuerURL      = fmt.Sprintf("https://discovery.example.com/projects/abc/shoots/%s/issuer", shootUID)
 		shootObjectKey client.ObjectKey
 
 		oidc          *authenticationv1alpha1.OpenIDConnect
@@ -59,7 +65,7 @@ var _ = Describe("#ShootReconciler", func() {
 		Expect(kubernetes.AddGardenSchemeToScheme(scheme)).To(Succeed())
 		Expect(authenticationv1alpha1.AddToScheme(scheme)).To(Succeed())
 
-		fakeClient = fake.NewClientBuilder().WithScheme(scheme).Build()
+		fakeClient = fake.NewClientBuilder().WithScheme(scheme).WithIndex(&gardencorev1beta1.Project{}, core.ProjectNamespace, indexer.ProjectNamespaceIndexerFunc).Build()
 		reconciler = &shootcontroller.Reconciler{
 			Client: fakeClient,
 			Config: configv1alpha1.ShootControllerConfig{
@@ -70,17 +76,23 @@ var _ = Describe("#ShootReconciler", func() {
 				},
 			},
 		}
-		shoot = &gardencorev1beta1.Shoot{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      shootName,
-				Namespace: shootNamespace,
-				UID:       shootUID,
-				Annotations: map[string]string{
-					"authentication.gardener.cloud/issuer":  "managed",
-					"authentication.gardener.cloud/trusted": "true",
-				},
-				Finalizers: []string{finalizer},
+
+		project = &gardencorev1beta1.Project{
+			Name: projectName,
+			Spec: gardencorev1beta1.ProjectSpec{
+				Namespace: ptr.To(projectNamespace),
 			},
+		}
+
+		shoot = &gardencorev1beta1.Shoot{
+			Name:      shootName,
+			Namespace: projectNamespace,
+			UID:       shootUID,
+			Annotations: map[string]string{
+				"authentication.gardener.cloud/issuer":  "managed",
+				"authentication.gardener.cloud/trusted": "true",
+			},
+			Finalizers: []string{finalizer},
 			Status: gardencorev1beta1.ShootStatus{
 				AdvertisedAddresses: []gardencorev1beta1.ShootAdvertisedAddress{
 					{
@@ -90,18 +102,17 @@ var _ = Describe("#ShootReconciler", func() {
 				},
 			},
 		}
-		shootObjectKey = client.ObjectKey{Namespace: shootNamespace, Name: shootName}
+		shootObjectKey = client.ObjectKey{Namespace: projectNamespace, Name: shootName}
 
 		oidc = &authenticationv1alpha1.OpenIDConnect{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: shootcontroller.GetOIDCResourceName(shoot),
-			},
+			Name: shootcontroller.GetOIDCResourceName(shoot),
 		}
 		oidcObjectKey = client.ObjectKey{Name: oidc.Name}
 	})
 
 	Describe("#Reconcile", func() {
 		It("should create OIDC resource", func() {
+			Expect(fakeClient.Create(ctx, project)).To(Succeed())
 			Expect(fakeClient.Create(ctx, shoot)).To(Succeed())
 
 			res, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: shootObjectKey})
@@ -111,13 +122,11 @@ var _ = Describe("#ShootReconciler", func() {
 			Expect(fakeClient.Get(ctx, oidcObjectKey, oidc)).To(Succeed())
 			Expect(oidc).To(Equal(
 				&authenticationv1alpha1.OpenIDConnect{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: oidc.Name,
-						Labels: map[string]string{
-							"app.kubernetes.io/managed-by": "garden-shoot-trust-configurator",
-						},
-						ResourceVersion: "1",
+					Name: oidc.Name,
+					Labels: map[string]string{
+						"app.kubernetes.io/managed-by": "garden-shoot-trust-configurator",
 					},
+					ResourceVersion: "1",
 					Spec: authenticationv1alpha1.OIDCAuthenticationSpec{
 						IssuerURL:                 issuerURL,
 						Audiences:                 []string{"garden"},
@@ -132,6 +141,7 @@ var _ = Describe("#ShootReconciler", func() {
 		})
 
 		It("should create OIDC resource when shoot annotation is set to 'True'", func() {
+			Expect(fakeClient.Create(ctx, project)).To(Succeed())
 			shoot.Annotations["authentication.gardener.cloud/trusted"] = "True"
 			Expect(fakeClient.Create(ctx, shoot)).To(Succeed())
 
@@ -142,13 +152,11 @@ var _ = Describe("#ShootReconciler", func() {
 			Expect(fakeClient.Get(ctx, oidcObjectKey, oidc)).To(Succeed())
 			Expect(oidc).To(Equal(
 				&authenticationv1alpha1.OpenIDConnect{
-					ObjectMeta: metav1.ObjectMeta{
-						Name: oidc.Name,
-						Labels: map[string]string{
-							"app.kubernetes.io/managed-by": "garden-shoot-trust-configurator",
-						},
-						ResourceVersion: "1",
+					Name: oidc.Name,
+					Labels: map[string]string{
+						"app.kubernetes.io/managed-by": "garden-shoot-trust-configurator",
 					},
+					ResourceVersion: "1",
 					Spec: authenticationv1alpha1.OIDCAuthenticationSpec{
 						IssuerURL:                 issuerURL,
 						Audiences:                 []string{"garden"},
@@ -163,6 +171,7 @@ var _ = Describe("#ShootReconciler", func() {
 		})
 
 		It("should add trust-configurator shoot finalizer if missing", func() {
+			Expect(fakeClient.Create(ctx, project)).To(Succeed())
 			shoot.Finalizers = nil
 			Expect(fakeClient.Create(ctx, shoot)).To(Succeed())
 
@@ -176,6 +185,7 @@ var _ = Describe("#ShootReconciler", func() {
 		})
 
 		It("should delete OIDC resource because shoot has no managed issuer annotation", func() {
+			Expect(fakeClient.Create(ctx, project)).To(Succeed())
 			shoot.Annotations = map[string]string{}
 			Expect(fakeClient.Create(ctx, shoot)).To(Succeed())
 			// Create OIDC resource that should be deleted
@@ -191,6 +201,7 @@ var _ = Describe("#ShootReconciler", func() {
 		})
 
 		It("should delete OIDC resource because shoot is not trusted", func() {
+			Expect(fakeClient.Create(ctx, project)).To(Succeed())
 			shoot.Annotations = map[string]string{
 				"authentication.gardener.cloud/issuer":  "managed",
 				"authentication.gardener.cloud/trusted": "false",
@@ -209,6 +220,7 @@ var _ = Describe("#ShootReconciler", func() {
 		})
 
 		It("should do nothing when shoot is not trusted and OIDC resource does not exist", func() {
+			Expect(fakeClient.Create(ctx, project)).To(Succeed())
 			shoot.Annotations = map[string]string{
 				"authentication.gardener.cloud/issuer":  "managed",
 				"authentication.gardener.cloud/trusted": "false",
@@ -225,6 +237,7 @@ var _ = Describe("#ShootReconciler", func() {
 		})
 
 		It("should delete OIDC resource because shoot is being deleted", func() {
+			Expect(fakeClient.Create(ctx, project)).To(Succeed())
 			// Adding a finalizer to simulate that the shoot is being deleted and not yet fully deleted to trigger the shoot.DeletionTimestamp check
 			// Even if the trust-configurator finalizer is missing, we want to ensure that the OIDC resource is deleted
 			shoot.Finalizers = []string{"some/finalizer"}
@@ -244,6 +257,7 @@ var _ = Describe("#ShootReconciler", func() {
 		})
 
 		It("should delete OIDC resource because shoot annotation is invalid", func() {
+			Expect(fakeClient.Create(ctx, project)).To(Succeed())
 			shoot.Annotations = map[string]string{
 				"authentication.gardener.cloud/issuer":  "managed",
 				"authentication.gardener.cloud/trusted": "foo",
@@ -292,7 +306,21 @@ var _ = Describe("#ShootReconciler", func() {
 			Expect(oidcList.Items).To(BeEmpty())
 		})
 
+		It("should result in error when no project exists for the shoot namespace", func() {
+			Expect(fakeClient.Create(ctx, shoot)).To(Succeed())
+
+			res, err := reconciler.Reconcile(ctx, reconcile.Request{NamespacedName: shootObjectKey})
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("failed to get project for namespace"))
+			Expect(res).To(Equal(ctrl.Result{}))
+
+			oidcList := &authenticationv1alpha1.OpenIDConnectList{}
+			Expect(fakeClient.List(ctx, oidcList)).To(Succeed())
+			Expect(oidcList.Items).To(BeEmpty())
+		})
+
 		It("should result in error when the advertised issuer URL is bound to a different project", func() {
+			Expect(fakeClient.Create(ctx, project)).To(Succeed())
 			shoot.Status.AdvertisedAddresses = []gardencorev1beta1.ShootAdvertisedAddress{
 				{
 					Name: v1beta1constants.AdvertisedAddressServiceAccountIssuer,
@@ -312,10 +340,11 @@ var _ = Describe("#ShootReconciler", func() {
 		})
 
 		It("should result in error when the advertised issuer URL is bound to a different shoot's UID", func() {
+			Expect(fakeClient.Create(ctx, project)).To(Succeed())
 			shoot.Status.AdvertisedAddresses = []gardencorev1beta1.ShootAdvertisedAddress{
 				{
 					Name: v1beta1constants.AdvertisedAddressServiceAccountIssuer,
-					URL:  "https://discovery.example.com/projects/garden-abc/shoots/xyz/issuer",
+					URL:  "https://discovery.example.com/projects/abc/shoots/xyz/issuer",
 				},
 			}
 			Expect(fakeClient.Create(ctx, shoot)).To(Succeed())
@@ -331,6 +360,7 @@ var _ = Describe("#ShootReconciler", func() {
 		})
 
 		It("should result in error when the advertised issuer URL does not have the expected managed issuer path", func() {
+			Expect(fakeClient.Create(ctx, project)).To(Succeed())
 			shoot.Status.AdvertisedAddresses = []gardencorev1beta1.ShootAdvertisedAddress{
 				{
 					Name: v1beta1constants.AdvertisedAddressServiceAccountIssuer,
@@ -350,6 +380,7 @@ var _ = Describe("#ShootReconciler", func() {
 		})
 
 		It("should result in error when the advertised issuer URL is not valid", func() {
+			Expect(fakeClient.Create(ctx, project)).To(Succeed())
 			shoot.Status.AdvertisedAddresses = []gardencorev1beta1.ShootAdvertisedAddress{
 				{
 					Name: v1beta1constants.AdvertisedAddressServiceAccountIssuer,
@@ -369,14 +400,13 @@ var _ = Describe("#ShootReconciler", func() {
 		})
 
 		It("should result in error when another managed OIDC resource already uses the same issuer", func() {
+			Expect(fakeClient.Create(ctx, project)).To(Succeed())
 			Expect(fakeClient.Create(ctx, shoot)).To(Succeed())
 
 			conflictingOIDC := &authenticationv1alpha1.OpenIDConnect{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "other-ns--other-shoot--other-uid",
-					Labels: map[string]string{
-						"app.kubernetes.io/managed-by": "garden-shoot-trust-configurator",
-					},
+				Name: "other-ns--other-shoot--other-uid",
+				Labels: map[string]string{
+					"app.kubernetes.io/managed-by": "garden-shoot-trust-configurator",
 				},
 				Spec: authenticationv1alpha1.OIDCAuthenticationSpec{
 					IssuerURL: issuerURL,
@@ -391,12 +421,11 @@ var _ = Describe("#ShootReconciler", func() {
 		})
 
 		It("should result in error when an unmanaged OIDC resource already uses the same issuer", func() {
+			Expect(fakeClient.Create(ctx, project)).To(Succeed())
 			Expect(fakeClient.Create(ctx, shoot)).To(Succeed())
 
 			conflictingOIDC := &authenticationv1alpha1.OpenIDConnect{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "manually-created-oidc",
-				},
+				Name: "manually-created-oidc",
 				Spec: authenticationv1alpha1.OIDCAuthenticationSpec{
 					IssuerURL: issuerURL,
 				},
@@ -410,14 +439,13 @@ var _ = Describe("#ShootReconciler", func() {
 		})
 
 		It("should not consider the shoot's own OIDC resource as a duplicate", func() {
+			Expect(fakeClient.Create(ctx, project)).To(Succeed())
 			Expect(fakeClient.Create(ctx, shoot)).To(Succeed())
 
 			existingOIDC := &authenticationv1alpha1.OpenIDConnect{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: shootcontroller.GetOIDCResourceName(shoot),
-					Labels: map[string]string{
-						"app.kubernetes.io/managed-by": "garden-shoot-trust-configurator",
-					},
+				Name: shootcontroller.GetOIDCResourceName(shoot),
+				Labels: map[string]string{
+					"app.kubernetes.io/managed-by": "garden-shoot-trust-configurator",
 				},
 				Spec: authenticationv1alpha1.OIDCAuthenticationSpec{
 					IssuerURL: issuerURL,
