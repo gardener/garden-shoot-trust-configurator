@@ -17,9 +17,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer/json"
+	saauth "k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/gardener/garden-shoot-trust-configurator/internal/webhook/oidc"
+	"github.com/gardener/garden-shoot-trust-configurator/pkg/apis/constants"
 )
 
 var _ = Describe("#Handler", func() {
@@ -31,6 +33,9 @@ var _ = Describe("#Handler", func() {
 		encoder runtime.Encoder
 
 		responseAllowed admission.Response
+
+		managedOIDC   []byte
+		unmanagedOIDC []byte
 	)
 
 	BeforeEach(func() {
@@ -40,16 +45,33 @@ var _ = Describe("#Handler", func() {
 		Expect(kubernetes.AddGardenSchemeToScheme(scheme)).To(Succeed())
 		Expect(authenticationv1.AddToScheme(scheme)).To(Succeed())
 
-		handler = oidc.NewHandler(admission.NewDecoder(scheme))
+		handler = oidc.NewHandler(admission.NewDecoder(scheme), constants.ServiceAccountNamespace, constants.ServiceAccountName)
 
 		encoder = &json.Serializer{}
 		request.UserInfo = authenticationv1.UserInfo{
-			Username: "garden-shoot-trust-configurator",
+			Username: "system:serviceaccount:garden:some-other-user",
 		}
 		request.Resource = metav1.GroupVersionResource{
 			Resource: "openidconnects",
 		}
-		request.Operation = admissionv1.Update
+
+		var err error
+		managedOIDC, err = runtime.Encode(encoder, &authenticationv1alpha1.OpenIDConnect{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "example-oidc",
+				Labels: map[string]string{
+					constants.LabelManagedByKey: constants.LabelManagedByValue,
+				},
+			},
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		unmanagedOIDC, err = runtime.Encode(encoder, &authenticationv1alpha1.OpenIDConnect{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "example-oidc",
+			},
+		})
+		Expect(err).NotTo(HaveOccurred())
 
 		responseAllowed = admission.Response{
 			AdmissionResponse: admissionv1.AdmissionResponse{
@@ -62,171 +84,114 @@ var _ = Describe("#Handler", func() {
 	})
 
 	Describe("#Handle", func() {
-		It("should allow update that does not change any managed label", func() {
-			objData, err := runtime.Encode(encoder, &authenticationv1alpha1.OpenIDConnect{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "example-oidc",
-					Labels: map[string]string{
-						"app.kubernetes.io/managed-by": "garden-shoot-trust-configurator",
-						"env":                          "prod",
-					},
-				},
+		Context("requester is the configurator", func() {
+			BeforeEach(func() {
+				request.UserInfo.Username = saauth.MakeUsername(constants.ServiceAccountNamespace, constants.ServiceAccountName)
 			})
-			Expect(err).NotTo(HaveOccurred())
-			request.OldObject.Raw = objData
 
-			objData, err = runtime.Encode(encoder, &authenticationv1alpha1.OpenIDConnect{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "example-oidc",
-					Labels: map[string]string{
-						"app.kubernetes.io/managed-by": "garden-shoot-trust-configurator",
-						"env":                          "prod",
-					},
-				},
+			It("should allow CREATE of a managed resource", func() {
+				request.Operation = admissionv1.Create
+				request.Object.Raw = managedOIDC
+
+				Expect(handler.Handle(ctx, request).Allowed).To(BeTrue())
 			})
-			Expect(err).NotTo(HaveOccurred())
-			request.Object.Raw = objData
 
-			Expect(handler.Handle(ctx, request)).To(Equal(responseAllowed))
+			It("should allow UPDATE of a managed resource", func() {
+				request.Operation = admissionv1.Update
+				request.OldObject.Raw = managedOIDC
+				request.Object.Raw = managedOIDC
+
+				Expect(handler.Handle(ctx, request).Allowed).To(BeTrue())
+			})
+
+			It("should allow DELETE of a managed resource", func() {
+				request.Operation = admissionv1.Delete
+				request.OldObject.Raw = managedOIDC
+
+				Expect(handler.Handle(ctx, request).Allowed).To(BeTrue())
+			})
 		})
 
-		It("should deny update that removes a managed label", func() {
-			objData, err := runtime.Encode(encoder, &authenticationv1alpha1.OpenIDConnect{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "example-oidc",
-					Labels: map[string]string{
-						"app.kubernetes.io/managed-by": "garden-shoot-trust-configurator",
-						"env":                          "prod",
-					},
-				},
+		Context("requester is not the configurator", func() {
+			It("should deny CREATE of a managed resource", func() {
+				request.Operation = admissionv1.Create
+				request.Object.Raw = managedOIDC
+
+				response := handler.Handle(ctx, request)
+				Expect(response.Allowed).To(BeFalse())
+				Expect(response.Result.Message).To(ContainSubstring("is not allowed to CREATE managed OpenIDConnect resources"))
 			})
-			Expect(err).NotTo(HaveOccurred())
-			request.OldObject.Raw = objData
 
-			objData, err = runtime.Encode(encoder, &authenticationv1alpha1.OpenIDConnect{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "example-oidc",
-					Labels: map[string]string{
-						"env": "prod",
-					},
-				},
+			It("should deny UPDATE of a managed resource", func() {
+				request.Operation = admissionv1.Update
+				request.OldObject.Raw = managedOIDC
+				request.Object.Raw = managedOIDC
+
+				response := handler.Handle(ctx, request)
+				Expect(response.Allowed).To(BeFalse())
+				Expect(response.Result.Message).To(ContainSubstring("is not allowed to UPDATE managed OpenIDConnect resources"))
 			})
-			Expect(err).NotTo(HaveOccurred())
-			request.Object.Raw = objData
 
-			response := handler.Handle(ctx, request)
-			Expect(response.Allowed).To(BeFalse())
-			Expect(response.Result.Message).To(ContainSubstring(`removing or changing label "app.kubernetes.io/managed-by" for managed OpenIDConnect is not allowed`))
-		})
+			It("should deny DELETE of a managed resource", func() {
+				request.Operation = admissionv1.Delete
+				request.OldObject.Raw = managedOIDC
 
-		It("should deny update that changes a managed label", func() {
-			objData, err := runtime.Encode(encoder, &authenticationv1alpha1.OpenIDConnect{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "example-oidc",
-					Labels: map[string]string{
-						"app.kubernetes.io/managed-by": "garden-shoot-trust-configurator",
-						"env":                          "prod",
-					},
-				},
+				response := handler.Handle(ctx, request)
+				Expect(response.Allowed).To(BeFalse())
+				Expect(response.Result.Message).To(ContainSubstring("is not allowed to DELETE managed OpenIDConnect resources"))
 			})
-			Expect(err).NotTo(HaveOccurred())
-			request.OldObject.Raw = objData
 
-			objData, err = runtime.Encode(encoder, &authenticationv1alpha1.OpenIDConnect{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "example-oidc",
-					Labels: map[string]string{
-						"app.kubernetes.io/managed-by": "some-other-manager",
-						"env":                          "prod",
-					},
-				},
+			It("should deny UPDATE that adds the managed-by label to a previously unmanaged resource", func() {
+				request.Operation = admissionv1.Update
+				request.OldObject.Raw = unmanagedOIDC
+				request.Object.Raw = managedOIDC
+
+				response := handler.Handle(ctx, request)
+				Expect(response.Allowed).To(BeFalse())
+				Expect(response.Result.Message).To(ContainSubstring("is not allowed to UPDATE managed OpenIDConnect resources"))
 			})
-			Expect(err).NotTo(HaveOccurred())
-			request.Object.Raw = objData
 
-			response := handler.Handle(ctx, request)
-			Expect(response.Allowed).To(BeFalse())
-			Expect(response.Result.Message).To(ContainSubstring(`removing or changing label "app.kubernetes.io/managed-by" for managed OpenIDConnect is not allowed`))
-		})
+			It("should deny UPDATE that removes the managed-by label from a managed resource", func() {
+				request.Operation = admissionv1.Update
+				request.OldObject.Raw = managedOIDC
+				request.Object.Raw = unmanagedOIDC
 
-		It("should allow update of an unmanaged OIDC resource", func() {
-			objData, err := runtime.Encode(encoder, &authenticationv1alpha1.OpenIDConnect{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "example-oidc",
-					Labels: map[string]string{
-						"env": "prod",
-					},
-				},
+				response := handler.Handle(ctx, request)
+				Expect(response.Allowed).To(BeFalse())
+				Expect(response.Result.Message).To(ContainSubstring("is not allowed to UPDATE managed OpenIDConnect resources"))
 			})
-			Expect(err).NotTo(HaveOccurred())
-			request.OldObject.Raw = objData
 
-			objData, err = runtime.Encode(encoder, &authenticationv1alpha1.OpenIDConnect{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "example-oidc",
-					Labels: map[string]string{
-						"env": "staging",
-					},
-				},
+			It("should allow CREATE of an unmanaged resource", func() {
+				request.Operation = admissionv1.Create
+				request.Object.Raw = unmanagedOIDC
+
+				Expect(handler.Handle(ctx, request)).To(Equal(responseAllowed))
 			})
-			Expect(err).NotTo(HaveOccurred())
-			request.Object.Raw = objData
 
-			Expect(handler.Handle(ctx, request)).To(Equal(responseAllowed))
-		})
+			It("should allow UPDATE of an unmanaged resource", func() {
+				request.Operation = admissionv1.Update
+				request.OldObject.Raw = unmanagedOIDC
+				request.Object.Raw = unmanagedOIDC
 
-		It("should allow non-update operations", func() {
-			request.Operation = admissionv1.Create
-
-			objData, err := runtime.Encode(encoder, &authenticationv1alpha1.OpenIDConnect{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "example-oidc",
-					Labels: map[string]string{
-						"app.kubernetes.io/managed-by": "garden-shoot-trust-configurator",
-						"env":                          "prod",
-					},
-				},
+				Expect(handler.Handle(ctx, request)).To(Equal(responseAllowed))
 			})
-			Expect(err).NotTo(HaveOccurred())
-			request.Object.Raw = objData
 
-			Expect(handler.Handle(ctx, request)).To(Equal(responseAllowed))
-		})
+			It("should allow DELETE of an unmanaged resource", func() {
+				request.Operation = admissionv1.Delete
+				request.OldObject.Raw = unmanagedOIDC
 
-		It("should allow update of labels when OIDC is managed", func() {
-			objData, err := runtime.Encode(encoder, &authenticationv1alpha1.OpenIDConnect{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "example-oidc",
-					Labels: map[string]string{
-						"app.kubernetes.io/managed-by": "garden-shoot-trust-configurator",
-					},
-				},
+				Expect(handler.Handle(ctx, request)).To(Equal(responseAllowed))
 			})
-			Expect(err).NotTo(HaveOccurred())
-			request.OldObject.Raw = objData
 
-			objData, err = runtime.Encode(encoder, &authenticationv1alpha1.OpenIDConnect{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "example-oidc",
-					Labels: map[string]string{
-						"app.kubernetes.io/managed-by": "garden-shoot-trust-configurator",
-						"env":                          "staging",
-					},
-				},
+			It("should return an error if decoding fails", func() {
+				request.Operation = admissionv1.Update
+				request.OldObject.Raw = []byte("invalid-json")
+				request.Object.Raw = []byte("invalid-json")
+
+				response := handler.Handle(ctx, request)
+				Expect(response.Allowed).To(BeFalse())
+				Expect(response.Result.Code).To(Equal(int32(http.StatusBadRequest)))
 			})
-			Expect(err).NotTo(HaveOccurred())
-			request.Object.Raw = objData
-
-			Expect(handler.Handle(ctx, request)).To(Equal(responseAllowed))
-		})
-
-		It("should return an error if decoding fails", func() {
-			request.OldObject.Raw = []byte("invalid-json")
-			request.Object.Raw = []byte("invalid-json")
-
-			response := handler.Handle(ctx, request)
-			Expect(response.Allowed).To(BeFalse())
-			Expect(response.Result.Code).To(Equal(int32(http.StatusBadRequest)))
 		})
 	})
 })
