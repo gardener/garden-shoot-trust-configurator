@@ -14,6 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -21,17 +22,32 @@ jobs:
           go-version-file: go.mod
 
       - name: Make tidy
-        run: make tidy
-      - name: Commit changes
+        id: make-tidy
+        shell: bash
         run: |
-          # Exit early if there is nothing to commit. This can happen if someone pushes to the dependabot's PR (for example has to adapt to a breaking change).
-          if [[ -z $(git status --porcelain) ]]; then
-            echo "Nothing to commit, working tree clean. Exiting..."
-            exit 0
-          fi
+          set -o errexit
+          set -o nounset
+          set -o pipefail
 
-          git config user.name gardener-robot-ci-1
-          git config user.email gardener.ci.user@gmail.com
-          git add .
-          git commit --signoff -m "[dependabot skip] make tidy"
-          git push origin
+          make tidy
+
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "Nothing to commit, working tree clean."
+            echo "unchanged=true" >> "${GITHUB_OUTPUT}"
+          fi
+      - uses: gardener/cc-utils/.github/actions/github-auth@master
+        if: ${{ steps.make-tidy.outputs.unchanged != 'true' }}
+        id: fed-token
+        with:
+          token-server: ${{ vars.FEDERATED_GITHUB_ACCESS_TOKEN_SERVER }}
+          repositories: |
+            ${{ github.event.repository.name }}
+          permissions: |
+            contents: write
+      - name: Commit changes
+        if: ${{ steps.make-tidy.outputs.unchanged != 'true' }}
+        uses: gardener/cc-utils/.github/actions/signed-commit@master
+        with:
+          token: ${{ steps.fed-token.outputs.token }}
+          branch: ${{ github.ref_name }}
+          message: "[dependabot skip] make tidy"
