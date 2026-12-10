@@ -19,7 +19,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	shootcontroller "github.com/gardener/garden-shoot-trust-configurator/internal/reconciler/shoot"
-	"github.com/gardener/garden-shoot-trust-configurator/pkg/apis/constants"
 )
 
 var _ = Describe("#ShootPredicate", func() {
@@ -192,7 +191,7 @@ var _ = Describe("#MapOIDCToShoot", func() {
 	It("should map a well-formed OIDC resource name to its owning shoot", func() {
 		oidc := &authenticationv1alpha1.OpenIDConnect{
 			ObjectMeta: metav1.ObjectMeta{
-				Name: "garden-abc" + constants.Separator + "my-shoot" + constants.Separator + "some-uid",
+				Name: "garden-abc--my-shoot--some-uid",
 			},
 		}
 		Expect(shootcontroller.MapOIDCToShoot(context.Background(), oidc)).To(ConsistOf(
@@ -202,7 +201,7 @@ var _ = Describe("#MapOIDCToShoot", func() {
 
 	It("should return no requests for a name that does not follow the convention", func() {
 		oidc := &authenticationv1alpha1.OpenIDConnect{
-			ObjectMeta: metav1.ObjectMeta{Name: "garden-abc" + constants.Separator + "my-shoot"},
+			ObjectMeta: metav1.ObjectMeta{Name: "garden-abc--my-shoot"},
 		}
 		Expect(shootcontroller.MapOIDCToShoot(context.Background(), oidc)).To(BeEmpty())
 	})
@@ -212,7 +211,7 @@ var _ = Describe("#ManagedByOIDCPredicate", func() {
 	It("should admit an OIDC resource carrying the managed-by label", func() {
 		oidc := &authenticationv1alpha1.OpenIDConnect{
 			ObjectMeta: metav1.ObjectMeta{
-				Labels: map[string]string{constants.LabelManagedByKey: constants.LabelManagedByValue},
+				Labels: map[string]string{"app.kubernetes.io/managed-by": "garden-shoot-trust-configurator"},
 			},
 		}
 		Expect(shootcontroller.ManagedByOIDCPredicate().Create(event.CreateEvent{Object: oidc})).To(BeTrue())
@@ -226,7 +225,7 @@ var _ = Describe("#ManagedByOIDCPredicate", func() {
 	It("should reject an OIDC resource with a different managed-by value", func() {
 		oidc := &authenticationv1alpha1.OpenIDConnect{
 			ObjectMeta: metav1.ObjectMeta{
-				Labels: map[string]string{constants.LabelManagedByKey: "someone-else"},
+				Labels: map[string]string{"app.kubernetes.io/managed-by": "someone-else"},
 			},
 		}
 		Expect(shootcontroller.ManagedByOIDCPredicate().Create(event.CreateEvent{Object: oidc})).To(BeFalse())
