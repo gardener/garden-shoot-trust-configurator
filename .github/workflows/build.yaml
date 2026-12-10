@@ -47,6 +47,7 @@ jobs:
       oci-registry: ${{ needs.prepare.outputs.oci-registry }}
       oci-repository: ${{ matrix.args.oci-repository }}
       ocm-mappings: ${{ toJSON(matrix.args.ocm-mappings) }}
+      push: ${{ github.event_name != 'pull_request' && 'if-possible' || 'never' }}
 
   helmcharts-summary:
     name: Helm Charts Summary
