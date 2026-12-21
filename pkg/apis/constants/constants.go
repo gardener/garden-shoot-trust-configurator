@@ -9,4 +9,8 @@ const (
 	LabelManagedByValue = "garden-shoot-trust-configurator"
 	// Separator is the separator used in the OIDC resource name to separate namespace, name and uid of the shoot.
 	Separator = "--"
+	// ServiceAccountNamespace is the namespace of the configurator's service account in the garden cluster.
+	ServiceAccountNamespace = "kube-system"
+	// ServiceAccountName is the name of the configurator's service account in the garden cluster.
+	ServiceAccountName = "garden-shoot-trust-configurator"
 )
