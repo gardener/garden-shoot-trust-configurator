@@ -31,3 +31,11 @@ rules:
   - watch
   - update
   - patch
+- apiGroups:
+  - core.gardener.cloud
+  resources:
+  - projects
+  verbs:
+  - get
+  - list
+  - watch
