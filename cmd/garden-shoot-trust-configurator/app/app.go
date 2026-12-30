@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/gardener/gardener/pkg/api/indexer"
 	"github.com/gardener/gardener/pkg/client/kubernetes"
 	gardenerhealthz "github.com/gardener/gardener/pkg/healthz"
 	"github.com/gardener/gardener/pkg/logger"
@@ -130,6 +131,11 @@ func run(ctx context.Context, log logr.Logger, cfg *configv1alpha1.GardenShootTr
 	})
 	if err != nil {
 		return fmt.Errorf("unable to create manager: %w", err)
+	}
+
+	log.Info("Adding field indexes to informers")
+	if err := indexer.AddProjectNamespace(ctx, mgr.GetFieldIndexer()); err != nil {
+		return fmt.Errorf("failed adding indexes: %w", err)
 	}
 
 	log.Info("Setting up health check endpoints")
